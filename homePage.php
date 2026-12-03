@@ -8,9 +8,9 @@ session_start();
 require_once 'lang.php';
 
 $host = "sql209.infinityfree.com";
-$db_user = "if0_43517157";
-$db_password = "Sadekul3055";
-$db_name = "if0_43517157_farmers_market";
+$db_user = "########";
+$db_password = "########";
+$db_name = "########_farmers_market";
 
 $conn = new mysqli($host, $db_user, $db_password, $db_name);
 
