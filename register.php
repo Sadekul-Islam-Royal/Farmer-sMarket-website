@@ -284,7 +284,7 @@ function verifyMillAgainstRegistry(mysqli $conn, string $name, string $nid, stri
 if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['action']) && $_POST['action'] === 'verify_mill_registry') {
     header('Content-Type: application/json; charset=UTF-8');
 
-    $conn = @new mysqli("sql209.infinityfree.com", "if0_43517157", "Sadekul3055", "if0_43517157_farmers_market");
+    $conn = @new mysqli("sql209.infinityfree.com", "########", "########", "########_farmers_market");
     if ($conn->connect_error) {
         echo json_encode(['valid' => false, 'message' => $is_bn ? 'ডাটাবেস সংযোগ ব্যর্থ হয়েছে।' : 'Database connection failed.']);
         exit();
@@ -335,7 +335,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['action']) && $_POST['
 if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['action']) && $_POST['action'] === 'verify_admin_registry') {
     header('Content-Type: application/json; charset=UTF-8');
 
-    $conn = @new mysqli("sql209.infinityfree.com", "if0_43517157", "Sadekul3055", "if0_43517157_farmers_market");
+    $conn = @new mysqli("sql209.infinityfree.com", "########", "########", "########_farmers_market");
     if ($conn->connect_error) {
         echo json_encode(['valid' => false, 'message' => $is_bn ? 'ডাটাবেস সংযোগ ব্যর্থ হয়েছে।' : 'Database connection failed.']);
         exit();
@@ -360,7 +360,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['action']) && $_POST['
 }
 
 if ($_SERVER["REQUEST_METHOD"] == "POST") {
-    $conn = new mysqli("sql209.infinityfree.com", "if0_43517157", "Sadekul3055", "if0_43517157_farmers_market");
+    $conn = new mysqli("sql209.infinityfree.com", "########", "########", "########_farmers_market");
     if ($conn->connect_error) {
         die("Connection failed: " . $conn->connect_error);
     }
