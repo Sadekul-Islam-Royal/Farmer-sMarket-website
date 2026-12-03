@@ -54,7 +54,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
             if ($user_role === "farmer") {
                 header("Location: farmerProfile.php");
             } elseif ($user_role === "mill_owner") {
-                header("Location: MillProfile.php");
+                header("Location: millProfile.php");
             } elseif ($user_role === "admin") {
                 header("Location: adminProfile.php");
             }
