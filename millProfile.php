@@ -1,7 +1,7 @@
 <?php
 /**
  * Repository: farmers-market-portal
- * File: MillProfile.php
+ * File: millProfile.php
  * Module: Mill Owner Dashboard & Marketplace Management
  * Description: Handles mill owner profile updates (including profile photo) using
  *              village, upazila, and district columns, enforces temporary account
@@ -242,7 +242,7 @@ if (isset($_GET['delete_post_id'])) {
         }
         $stmt->close();
     }
-    header("Location: MillProfile.php?section=home-sec");
+    header("Location: millProfile.php?section=home-sec");
     exit();
 }
 
@@ -265,7 +265,7 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['send_message'])) {
         $stmt->execute();
         $stmt->close();
 
-        header("Location: MillProfile.php?section=messages-sec&chat_type=" . urlencode($receiver_type) . "&chat_with=" . $receiver_id);
+        header("Location: millProfile.php?section=messages-sec&chat_type=" . urlencode($receiver_type) . "&chat_with=" . $receiver_id);
         exit();
     }
 }
@@ -621,7 +621,7 @@ $is_bn = ($current_lang === 'bn');
                                 : 'Creating new crop purchase posts is disabled until ' . htmlspecialchars($suspended_until !== '' ? date('d M Y', strtotime($suspended_until)) : 'the suspension is lifted') . '.'; ?>
                         </p>
                     <?php else: ?>
-                        <form action="MillProfile.php?section=home-sec" method="POST">
+                        <form action="millProfile.php?section=home-sec" method="POST">
                             <div class="form-grid-2">
                                 <div class="form-group">
                                     <label class="form-label"><?php echo $is_bn ? 'ফসলের নাম' : 'Crop Name'; ?></label>
@@ -664,12 +664,12 @@ $is_bn = ($current_lang === 'bn');
                     <h2 class="section-title">
                         <span><?php echo $is_bn ? 'আমার ফসল ক্রয় পোস্টসমূহ' : 'My Crop Purchase Posts'; ?> (<?php echo (int)$total_my_posts; ?>)</span>
 
-                        <form method="GET" action="MillProfile.php" class="filter-bar">
+                        <form method="GET" action="millProfile.php" class="filter-bar">
                             <input type="hidden" name="section" value="home-sec">
                             <input type="text" name="post_search" value="<?php echo htmlspecialchars($post_search); ?>" placeholder="<?php echo $is_bn ? 'আপনার পোস্ট খুঁজুন...' : 'Search your posts...'; ?>" class="form-control" style="width: 185px; padding: 6px 10px; font-size: 13px;">
                             <button type="submit" class="btn btn-emerald btn-sm"><?php echo $is_bn ? 'খুঁজুন' : 'Search'; ?></button>
                             <?php if ($post_search !== ''): ?>
-                                <a href="MillProfile.php?section=home-sec" class="btn btn-sm" style="background:#64748b; color:#fff;"><?php echo $is_bn ? 'রিসেট' : 'Reset'; ?></a>
+                                <a href="millProfile.php?section=home-sec" class="btn btn-sm" style="background:#64748b; color:#fff;"><?php echo $is_bn ? 'রিসেট' : 'Reset'; ?></a>
                             <?php endif; ?>
                         </form>
                     </h2>
@@ -715,7 +715,7 @@ $is_bn = ($current_lang === 'bn');
                                                 <?php echo htmlspecialchars(__t('show_more')); ?>
                                             </button>
                                             <a
-                                                href="MillProfile.php?delete_post_id=<?php echo (int)$row['id']; ?>"
+                                                href="millProfile.php?delete_post_id=<?php echo (int)$row['id']; ?>"
                                                 class="btn btn-danger"
                                                 onclick="return confirm('<?php echo $is_bn ? 'এই ক্রয় পোস্টটি মুছে ফেলবেন?' : 'Delete this purchase post?'; ?>');"
                                                 style="padding: 5px 10px; font-size: 11.5px;"
@@ -736,7 +736,7 @@ $is_bn = ($current_lang === 'bn');
                     <h2 class="section-title">
                         <span><?php echo htmlspecialchars(__t('notice_board')); ?></span>
 
-                        <form method="GET" action="MillProfile.php" class="filter-bar">
+                        <form method="GET" action="millProfile.php" class="filter-bar">
                             <input type="hidden" name="section" value="home-sec">
 
                             <input type="text" name="notice_search" value="<?php echo htmlspecialchars($notice_search); ?>" placeholder="<?php echo $is_bn ? 'নোটিশ খুঁজুন...' : 'Search notice...'; ?>" class="form-control" style="width: 155px; padding: 6px 10px; font-size: 13px;">
@@ -759,7 +759,7 @@ $is_bn = ($current_lang === 'bn');
 
                             <button type="submit" class="btn btn-emerald btn-sm"><?php echo $is_bn ? 'ফিল্টার' : 'Filter'; ?></button>
                             <?php if ($notice_district !== '' || $notice_upazila !== '' || $notice_search !== ''): ?>
-                                <a href="MillProfile.php?section=home-sec" class="btn btn-sm" style="background:#64748b; color:#fff;"><?php echo $is_bn ? 'রিসেট' : 'Reset'; ?></a>
+                                <a href="millProfile.php?section=home-sec" class="btn btn-sm" style="background:#64748b; color:#fff;"><?php echo $is_bn ? 'রিসেট' : 'Reset'; ?></a>
                             <?php endif; ?>
                         </form>
                     </h2>
@@ -845,7 +845,7 @@ $is_bn = ($current_lang === 'bn');
                                     $is_active = ($active_chat_type === $item_role && $active_chat_id === $item_id);
                                 ?>
                                 <a
-                                    href="MillProfile.php?section=messages-sec&chat_type=<?php echo urlencode($item_role); ?>&chat_with=<?php echo $item_id; ?>"
+                                    href="millProfile.php?section=messages-sec&chat_type=<?php echo urlencode($item_role); ?>&chat_with=<?php echo $item_id; ?>"
                                     class="chat-user-item chat-contact-item <?php echo $is_active ? 'active' : ''; ?>"
                                     data-role="<?php echo htmlspecialchars($item_role); ?>"
                                     style="display:block; text-decoration:none; color:inherit;"
@@ -902,7 +902,7 @@ $is_bn = ($current_lang === 'bn');
                                     <?php echo $is_bn ? 'আপনার অ্যাকাউন্ট স্থগিত থাকায় কৃষকদের সাথে মেসেজ পাঠানো সাময়িক বন্ধ। তবে আপনি অ্যাডমিনদের সাথে যোগাযোগ করতে পারবেন।' : 'Messaging with farmers is temporarily disabled while your account is suspended. You can still message admins.'; ?>
                                 </div>
                             <?php else: ?>
-                                <form action="MillProfile.php?section=messages-sec&chat_type=<?php echo urlencode($active_chat_type); ?>&chat_with=<?php echo (int)$active_chat_id; ?>" method="POST" class="chat-input-form">
+                                <form action="millProfile.php?section=messages-sec&chat_type=<?php echo urlencode($active_chat_type); ?>&chat_with=<?php echo (int)$active_chat_id; ?>" method="POST" class="chat-input-form">
                                     <input type="hidden" name="receiver_id" value="<?php echo (int)$active_chat_id; ?>">
                                     <input type="hidden" name="receiver_type" value="<?php echo htmlspecialchars($active_chat_type); ?>">
                                     <input type="text" name="message" placeholder="<?php echo $is_bn ? 'বার্তা লিখুন...' : 'Type a message...'; ?>" class="form-control" autocomplete="off" required style="flex:1;">
@@ -1009,7 +1009,7 @@ $is_bn = ($current_lang === 'bn');
                     <span><?php echo $is_bn ? 'অভিযোগ জমা ও অবস্থা যাচাই' : 'Submit &amp; Track Complaints'; ?></span>
                 </h2>
 
-                <form action="MillProfile.php?section=complaint-sec" method="POST" style="margin-bottom: 24px;">
+                <form action="millProfile.php?section=complaint-sec" method="POST" style="margin-bottom: 24px;">
                     <div class="form-grid-2">
                         <div class="form-group">
                             <label class="form-label"><?php echo $is_bn ? 'যে কর্মকর্তার কাছে অভিযোগ পাঠাবেন' : 'Send Complaint To Officer'; ?></label>
@@ -1203,7 +1203,7 @@ $is_bn = ($current_lang === 'bn');
                 <h3><?php echo $is_bn ? 'মিল মালিক প্রোফাইল আপডেট' : 'Update Mill Owner Profile'; ?></h3>
                 <span id="closeUpdateModalBtn" class="close-modal">&times;</span>
             </div>
-            <form action="MillProfile.php?section=profile-sec" method="POST" enctype="multipart/form-data">
+            <form action="millProfile.php?section=profile-sec" method="POST" enctype="multipart/form-data">
                 <div class="form-group">
                     <label class="form-label"><?php echo $is_bn ? 'প্রোফাইল ছবি (JPG, PNG, WEBP)' : 'Profile Picture (JPG, PNG, WEBP)'; ?></label>
                     <input type="file" name="profile_photo" class="form-control" accept=".jpg, .jpeg, .png, .webp">
