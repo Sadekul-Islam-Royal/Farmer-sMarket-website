@@ -44,8 +44,8 @@ function getBackDashboardUrl(string $sessionRole): string
 }
 
 $servername = "sql209.infinityfree.com";
-$username   = "if0_43517157";
-$password   = "Sadekul3055";
+$username   = "########";
+$password   = "########";
 $dbname     = "if0_43517157_farmers_market";
 
 $conn = new mysqli($servername, $username, $password, $dbname);
