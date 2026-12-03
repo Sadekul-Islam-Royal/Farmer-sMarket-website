@@ -167,9 +167,9 @@ function syncExpiredSuspensions(mysqli $conn, string $upazilaLike, string $distr
 }
 
 $servername = "sql209.infinityfree.com";
-$username   = "if0_43517157";
-$password   = "Sadekul3055";
-$dbname     = "if0_43517157_farmers_market";
+$username   = "########";
+$password   = "########";
+$dbname     = "########_farmers_market";
 
 $conn = new mysqli($servername, $username, $password, $dbname);
 if ($conn->connect_error) {
