@@ -424,7 +424,7 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
         $stmt = $conn->prepare("INSERT INTO mill_owners (name, mill_name, nid, phone, mill_id, village, upazila, district, crop_types, password) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
         $stmt->bind_param("ssssssssss", $name, $mill_name, $nid, $phone, $mill_id, $village, $upazila, $district, $crop_types, $password);
 
-        $redirect = 'MillProfile.php';
+        $redirect = 'millProfile.php';
         $msg = $is_bn ? 'মিল মালিক নিবন্ধন সফল হয়েছে!' : 'Mill Owner Registration Successful!';
     } elseif ($role === 'admin') {
         $name        = trim($_POST['adminName'] ?? '');
