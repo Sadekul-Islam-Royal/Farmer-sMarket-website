@@ -2,10 +2,11 @@
 /**
  * Repository: farmers-market-portal
  * File: farmerProfile.php
- * Module: Farmer Dashboard & Marketplace View
- * Description: Handles farmer profile updates (including profile photo) using
- *              village, upazila, and district columns (without a deleted address
- *              column), prioritizes nearby mill posts, adds role-based profile links,
+ * Module: Farmer Dashboard, Special Bulk/High-Value Posts & AI Marketplace View
+ * Description: Handles farmer profile updates (including profile photo and optional
+ *              GPS coordinates for ~20km border distance calculation), manages
+ *              farmers' own special/bulk-lot/high-value crop posts, prioritizes
+ *              nearby mill posts, integrates the bilingual AI chatboard tab,
  *              and supports search & filtering, popups, messaging, and complaints.
  */
 session_start();
@@ -64,14 +65,45 @@ function ensureFarmerSchema(mysqli $conn): void
     if ($col_chk && $col_chk->num_rows === 0) {
         $conn->query("ALTER TABLE farmers ADD COLUMN profile_photo VARCHAR(255) DEFAULT NULL");
     }
+
+    // Ensure latitude & longitude columns exist for ~20km border distance calculation
+    $lat_chk = $conn->query("SHOW COLUMNS FROM farmers LIKE 'latitude'");
+    if ($lat_chk && $lat_chk->num_rows === 0) {
+        $conn->query("ALTER TABLE farmers ADD COLUMN latitude DECIMAL(10,7) DEFAULT NULL, ADD COLUMN longitude DECIMAL(10,7) DEFAULT NULL");
+    }
+
+    // Ensure farmer_posts table exists for bulk lots & high-value crops
+    $conn->query("
+        CREATE TABLE IF NOT EXISTS farmer_posts (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            farmer_id INT NOT NULL,
+            farmer_name VARCHAR(150) DEFAULT NULL,
+            farmer_phone VARCHAR(50) DEFAULT NULL,
+            village VARCHAR(120) DEFAULT '',
+            upazila VARCHAR(120) DEFAULT '',
+            district VARCHAR(120) DEFAULT '',
+            crop_name VARCHAR(120) NOT NULL,
+            crop_type VARCHAR(120) DEFAULT NULL,
+            lot_quantity DECIMAL(12,2) NOT NULL DEFAULT 0,
+            unit VARCHAR(40) DEFAULT 'Maund',
+            expected_price VARCHAR(60) DEFAULT NULL,
+            is_high_value TINYINT(1) NOT NULL DEFAULT 0,
+            moisture_info VARCHAR(80) DEFAULT NULL,
+            description TEXT DEFAULT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            INDEX idx_farmer_id (farmer_id),
+            INDEX idx_district_upazila (district, upazila)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    ");
 }
 
 $servername = "sql209.infinityfree.com";
-$username   = "c";
+$username   = "########";
 $password   = "########";
 $dbname     = "########_farmers_market";
 
 $conn = new mysqli($servername, $username, $password, $dbname);
+
 if ($conn->connect_error) {
     die("Connection failed: " . $conn->connect_error);
 }
@@ -81,6 +113,7 @@ ensureFarmerSchema($conn);
 $farmer_id  = intval($_SESSION['user_id']);
 $flash_msg  = "";
 $flash_type = "alert-success";
+$is_bn      = ($current_lang === 'bn');
 
 // 1. Fetch Farmer Data
 $stmt = $conn->prepare("SELECT * FROM farmers WHERE id = ?");
@@ -100,7 +133,7 @@ $farmer_upazila  = trim($user['upazila'] ?? '');
 $farmer_district = trim($user['district'] ?? '');
 $farmer_display_address = formatLocationColumns($user);
 
-// 2. Handle Farmer Profile Update (Including Profile Photo Upload)
+// 2. Handle Farmer Profile Update (Including Profile Photo & Optional GPS Coordinates)
 if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['update_profile'])) {
     $name       = trim($_POST['name'] ?? '');
     $phone      = trim($_POST['phone'] ?? '');
@@ -111,6 +144,11 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['update_profile'])) {
     $upazila    = $addrParts['upazila'];
     $district   = $addrParts['district'];
     $photo_path = trim($user['profile_photo'] ?? '');
+
+    $raw_lat = trim($_POST['latitude'] ?? '');
+    $raw_lng = trim($_POST['longitude'] ?? '');
+    $latitude  = ($raw_lat !== '' && is_numeric($raw_lat)) ? (string)floatval($raw_lat) : null;
+    $longitude = ($raw_lng !== '' && is_numeric($raw_lng)) ? (string)floatval($raw_lng) : null;
 
     if (isset($_FILES['profile_photo']) && $_FILES['profile_photo']['error'] === UPLOAD_ERR_OK) {
         $img_tmp      = $_FILES['profile_photo']['tmp_name'];
@@ -136,11 +174,11 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['update_profile'])) {
     }
 
     if ($flash_type !== "alert-error") {
-        $stmt = $conn->prepare("UPDATE farmers SET name=?, phone=?, nid=?, village=?, upazila=?, district=?, profile_photo=? WHERE id=?");
-        $stmt->bind_param("sssssssi", $name, $phone, $nid, $village, $upazila, $district, $photo_path, $farmer_id);
+        $stmt = $conn->prepare("UPDATE farmers SET name=?, phone=?, nid=?, village=?, upazila=?, district=?, profile_photo=?, latitude=?, longitude=? WHERE id=?");
+        $stmt->bind_param("sssssssssi", $name, $phone, $nid, $village, $upazila, $district, $photo_path, $latitude, $longitude, $farmer_id);
 
         if ($stmt->execute()) {
-            $flash_msg = "Farmer profile updated successfully!";
+            $flash_msg = $is_bn ? "কৃষক প্রোফাইল সফলভাবে আপডেট হয়েছে!" : "Farmer profile updated successfully!";
             $user['name']          = $name;
             $user['phone']         = $phone;
             $user['nid']           = $nid;
@@ -148,6 +186,8 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['update_profile'])) {
             $user['upazila']       = $upazila;
             $user['district']      = $district;
             $user['profile_photo'] = $photo_path;
+            $user['latitude']      = $latitude;
+            $user['longitude']     = $longitude;
 
             $farmer_village  = $village;
             $farmer_upazila  = $upazila;
@@ -198,6 +238,58 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['submit_complaint'])) {
         $flash_type = "alert-error";
     }
     $stmt->close();
+}
+
+// 4B. Handle Farmer Special Crop / Bulk Lot Post Submission
+if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['submit_farmer_post'])) {
+    $fp_crop_name      = trim($_POST['fp_crop_name'] ?? '');
+    $fp_crop_type      = trim($_POST['fp_crop_type'] ?? '');
+    $fp_lot_quantity   = floatval($_POST['fp_lot_quantity'] ?? 0);
+    $fp_unit           = trim($_POST['fp_unit'] ?? 'Maund');
+    $fp_expected_price = trim($_POST['fp_expected_price'] ?? '');
+    $fp_is_high_value  = isset($_POST['fp_is_high_value']) ? 1 : 0;
+    $fp_moisture       = trim($_POST['fp_moisture'] ?? '');
+    $fp_description    = trim($_POST['fp_description'] ?? '');
+    $f_name_post       = $user['name'] ?? '';
+    $f_phone_post      = $user['phone'] ?? '';
+
+    if ($fp_crop_name !== '' && $fp_lot_quantity > 0) {
+        $stmt_fp = $conn->prepare("
+            INSERT INTO farmer_posts
+            (farmer_id, farmer_name, farmer_phone, village, upazila, district, crop_name, crop_type, lot_quantity, unit, expected_price, is_high_value, moisture_info, description)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ");
+        $stmt_fp->bind_param(
+            "isssssssdssiss",
+            $farmer_id, $f_name_post, $f_phone_post,
+            $farmer_village, $farmer_upazila, $farmer_district,
+            $fp_crop_name, $fp_crop_type,
+            $fp_lot_quantity, $fp_unit, $fp_expected_price, $fp_is_high_value,
+            $fp_moisture, $fp_description
+        );
+        if ($stmt_fp->execute()) {
+            $flash_msg = $is_bn
+                ? "আপনার ফসল বিক্রয়/বিশেষ লট পোস্ট সফলভাবে প্রকাশিত হয়েছে!"
+                : "Your crop/bulk lot post has been published successfully!";
+        } else {
+            $flash_msg  = "Failed to publish post: " . $stmt_fp->error;
+            $flash_type = "alert-error";
+        }
+        $stmt_fp->close();
+    }
+}
+
+// 4C. Handle Delete Own Special Farmer Post
+if (isset($_GET['delete_farmer_post_id'])) {
+    $del_fp_id = intval($_GET['delete_farmer_post_id']);
+    if ($del_fp_id > 0) {
+        $stmt_del_fp = $conn->prepare("DELETE FROM farmer_posts WHERE id = ? AND farmer_id = ?");
+        $stmt_del_fp->bind_param("ii", $del_fp_id, $farmer_id);
+        $stmt_del_fp->execute();
+        $stmt_del_fp->close();
+    }
+    header("Location: farmerProfile.php?section=home-sec");
+    exit();
 }
 
 // 5. Fetch Official Notices with District, Upazila & Search Filter
@@ -331,6 +423,13 @@ $stmt_posts->execute();
 $posts_result = $stmt_posts->get_result();
 $stmt_posts->close();
 
+// Fetch Farmer's Own Crop / Bulk Lot / High-Value Posts
+$stmt_my_fp = $conn->prepare("SELECT * FROM farmer_posts WHERE farmer_id = ? ORDER BY created_at DESC");
+$stmt_my_fp->bind_param("i", $farmer_id);
+$stmt_my_fp->execute();
+$my_farmer_posts = $stmt_my_fp->get_result();
+$stmt_my_fp->close();
+
 // Fetch only mill owners who have an active conversation with this farmer, ordered by most recent message
 $stmt_chat_mills = $conn->prepare("
     SELECT mo.id, mo.mill_id, mo.mill_name, mo.name, mo.village, mo.upazila, mo.district, MAX(dm.created_at) AS last_msg_time
@@ -386,6 +485,40 @@ $stmt_notif->execute();
 $notif_res = $stmt_notif->get_result();
 $stmt_notif->close();
 
+// Collect mill purchase posts for AI market analysis and advisory
+$farmer_posts_for_ai = [];
+if ($posts_result && $posts_result->num_rows > 0) {
+    $posts_result->data_seek(0);
+    while ($p_row = $posts_result->fetch_assoc()) {
+        $farmer_posts_for_ai[] = $p_row;
+    }
+    $posts_result->data_seek(0);
+}
+
+// Collect farmer's own special posts for AI context
+$farmer_special_posts_for_ai = [];
+if ($my_farmer_posts && $my_farmer_posts->num_rows > 0) {
+    $my_farmer_posts->data_seek(0);
+    while ($fp_row = $my_farmer_posts->fetch_assoc()) {
+        $farmer_special_posts_for_ai[] = $fp_row;
+    }
+    $my_farmer_posts->data_seek(0);
+}
+
+
+
+require_once 'ai_assistant.php';
+
+$ai_context = [
+    'upazila'              => $farmer_upazila,
+    'district'             => $farmer_district,
+    'farmer_lat'           => $user['latitude'] ?? null,
+    'farmer_lng'           => $user['longitude'] ?? null,
+    'posts'                => $farmer_posts_for_ai,
+    'special_farmer_posts' => summarizeSpecialFarmerPosts($farmer_special_posts_for_ai),
+];
+handleAiAssistantRequest('farmer', $ai_context, $is_bn);
+
 $conn->close();
 
 $default_section = 'home-sec';
@@ -393,7 +526,8 @@ if (isset($_GET['section'])) {
     $default_section = $_GET['section'];
 } elseif (
     $filter_district !== '' || $filter_upazila !== '' || $filter_crop !== '' || $search_query !== '' ||
-    $notice_district !== '' || $notice_upazila !== '' || $notice_search !== ''
+    $notice_district !== '' || $notice_upazila !== '' || $notice_search !== '' ||
+    isset($_POST['submit_farmer_post'])
 ) {
     $default_section = 'home-sec';
 } elseif ($raw_chat_with !== '') {
@@ -406,7 +540,6 @@ if (isset($_GET['section'])) {
 
 $farmer_photo   = trim($user['profile_photo'] ?? '');
 $farmer_initial = strtoupper(substr(trim($user['name'] ?? 'F'), 0, 1));
-$is_bn = ($current_lang === 'bn');
 ?>
 
 <!DOCTYPE html>
@@ -416,7 +549,7 @@ $is_bn = ($current_lang === 'bn');
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title><?php echo $is_bn ? 'কৃষক ড্যাশবোর্ড | কৃষক বাজার' : "Farmer Dashboard | Farmer's Market"; ?></title>
     <link rel="stylesheet" href="farmerProfileSytle.css">
-   <link rel="stylesheet" href="lang-toggle.css">
+    <link rel="stylesheet" href="lang-toggle.css">
 </head>
 <body>
 
@@ -461,6 +594,9 @@ $is_bn = ($current_lang === 'bn');
             <a onclick="switchSection('profile-sec', this)" id="nav-profile-sec">
                 <span><?php echo $is_bn ? 'আমার প্রোফাইল' : 'My Profile'; ?></span>
             </a>
+            <a onclick="switchSection('ai-chatboard-sec', this)" id="nav-ai-chatboard-sec">
+                <span><?php echo $is_bn ? 'AI চ্যাটবোর্ড' : 'AI Chatboard'; ?></span>
+            </a>
             <a href="logout.php" class="logout-btn"><?php echo $is_bn ? 'লগআউট' : 'Logout'; ?></a>
         </aside>
 
@@ -480,6 +616,106 @@ $is_bn = ($current_lang === 'bn');
                             ? 'কৃষক বাজার প্ল্যাটফর্মে আপনাকে স্বাগতম। আপনার উপজেলা ও জেলার মিলগুলোর ফসল ক্রয় পোস্টগুলো অগ্রাধিকার ভিত্তিতে আগে দেখানো হয়, যাতে আপনি সহজেই কাছের ক্রেতা খুঁজে পান, দর যাচাই করতে পারেন, সরকারি নোটিশ দেখতে পারেন এবং মিল মালিকদের সাথে সরাসরি যোগাযোগ করতে পারেন।'
                             : "Welcome to the Farmer's Market platform. Posts from mills in your Upazila and District are prioritized first so you can easily find nearby buyers, compare prices, check official notices, and connect directly with mill owners."; ?>
                     </p>
+                </div>
+
+                <!-- Special Farmer Crop / Bulk Lot / High-Value Crop Post Section -->
+                <div class="card-box" style="margin-bottom: 24px;">
+                    <h2 class="section-title">
+                        <span><?php echo $is_bn ? 'আমার ফসল / বড় লট / বিশেষ ফসল পোস্ট' : 'My Crop / Bulk Lot / High-Value Posts'; ?></span>
+                    </h2>
+                    <form action="farmerProfile.php?section=home-sec" method="POST" style="margin-bottom: 18px;">
+                        <div class="form-grid-2">
+                            <div class="form-group">
+                                <label class="form-label"><?php echo $is_bn ? 'ফসলের নাম' : 'Crop Name'; ?></label>
+                                <input type="text" name="fp_crop_name" class="form-control" placeholder="<?php echo $is_bn ? 'যেমন: আমন ধান / কালিজিরা চাল / জাফরান' : 'e.g., Aman Paddy / Aromatic Rice'; ?>" required>
+                            </div>
+                            <div class="form-group">
+                                <label class="form-label"><?php echo $is_bn ? 'জাত / ধরন' : 'Variety / Type'; ?></label>
+                                <input type="text" name="fp_crop_type" class="form-control" placeholder="<?php echo $is_bn ? 'যেমন: মিনিকেট / বিশেষ জাত' : 'e.g., Miniket / Special Grade'; ?>">
+                            </div>
+                        </div>
+                        <div class="form-grid-2">
+                            <div class="form-group">
+                                <label class="form-label"><?php echo $is_bn ? 'পরিমাণ (২৫+ হলে বড় লট হিসেবে গণ্য হবে)' : 'Lot Quantity (25+ counts as Bulk Lot)'; ?></label>
+                                <div style="display:flex; gap:8px;">
+                                    <input type="number" step="0.01" min="0.1" name="fp_lot_quantity" class="form-control" placeholder="50" required style="flex:2;">
+                                    <select name="fp_unit" class="form-control" style="flex:1;">
+                                        <option value="Maund"><?php echo $is_bn ? 'মণ' : 'Maund'; ?></option>
+                                        <option value="Quintal"><?php echo $is_bn ? 'কুইন্টাল' : 'Quintal'; ?></option>
+                                        <option value="Ton"><?php echo $is_bn ? 'টন' : 'Ton'; ?></option>
+                                        <option value="Kg"><?php echo $is_bn ? 'কেজি' : 'Kg'; ?></option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div class="form-group">
+                                <label class="form-label"><?php echo $is_bn ? 'প্রত্যাশিত দর (টাকা/একক)' : 'Expected Price (Taka/Unit)'; ?></label>
+                                <input type="text" name="fp_expected_price" class="form-control" placeholder="1450" required>
+                            </div>
+                        </div>
+                        <div class="form-grid-2">
+                            <div class="form-group">
+                                <label class="form-label"><?php echo $is_bn ? 'আর্দ্রতা (%)' : 'Moisture (%)'; ?></label>
+                                <input type="text" name="fp_moisture" class="form-control" placeholder="13%">
+                            </div>
+                            <div class="form-group" style="display:flex; align-items:center; padding-top:24px;">
+                                <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:13.5px; font-weight:600; color:#065f46;">
+                                    <input type="checkbox" name="fp_is_high_value" value="1">
+                                    <?php echo $is_bn ? 'এটি অতি দামি / বিশেষ ফসল (বৃহত্তর এলাকায় প্রদর্শনের জন্য)' : 'Mark as High-Value / Special Crop (Wide-Area Scope)'; ?>
+                                </label>
+                            </div>
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label"><?php echo $is_bn ? 'বিবরণ (ঐচ্ছিক)' : 'Description (Optional)'; ?></label>
+                            <textarea name="fp_description" rows="2" class="form-control" placeholder="<?php echo $is_bn ? 'মান, পরিবহন সুবিধা বা শর্ত লিখুন...' : 'Quality, transport notes, or terms...'; ?>"></textarea>
+                        </div>
+                        <button type="submit" name="submit_farmer_post" class="btn btn-emerald">
+                            <?php echo $is_bn ? 'ফসল পোস্ট প্রকাশ করুন' : 'Publish Crop Post'; ?>
+                        </button>
+                    </form>
+
+                    <?php if ($my_farmer_posts && $my_farmer_posts->num_rows > 0): ?>
+                        <div class="table-responsive">
+                            <table class="data-table">
+                                <thead>
+                                    <tr>
+                                        <th><?php echo $is_bn ? 'ফসল' : 'Crop'; ?></th>
+                                        <th><?php echo $is_bn ? 'পরিমাণ' : 'Quantity'; ?></th>
+                                        <th><?php echo $is_bn ? 'প্রত্যাশিত দর' : 'Expected Price'; ?></th>
+                                        <th><?php echo $is_bn ? 'পরিসর' : 'Scope'; ?></th>
+                                        <th><?php echo $is_bn ? 'কার্যক্রম' : 'Action'; ?></th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <?php while ($fp = $my_farmer_posts->fetch_assoc()): ?>
+                                        <?php
+                                            $is_wide = (!empty($fp['is_high_value']) || floatval($fp['lot_quantity'] ?? 0) >= 25);
+                                        ?>
+                                        <tr>
+                                            <td><strong><?php echo htmlspecialchars($fp['crop_name'] ?? ''); ?></strong></td>
+                                            <td><?php echo htmlspecialchars(($fp['lot_quantity'] ?? '') . ' ' . ($fp['unit'] ?? '')); ?></td>
+                                            <td><?php echo htmlspecialchars($fp['expected_price'] ?? ''); ?> <?php echo $is_bn ? 'টাকা' : 'Taka'; ?></td>
+                                            <td>
+                                                <span class="status-badge <?php echo $is_wide ? 'status-resolved' : 'status-pending'; ?>">
+                                                    <?php echo $is_wide
+                                                        ? ($is_bn ? 'বৃহত্তর পরিসর (বড় লট/বিশেষ)' : 'Wide Scope (Bulk/Special)')
+                                                        : ($is_bn ? 'সাধারণ এলাকা (~২০ কিমি)' : 'Standard Scope (~20 km)'); ?>
+                                                </span>
+                                            </td>
+                                            <td>
+                                                <a
+                                                    href="farmerProfile.php?delete_farmer_post_id=<?php echo (int)$fp['id']; ?>"
+                                                    class="btn btn-danger btn-sm"
+                                                    onclick="return confirm('<?php echo $is_bn ? 'এই পোস্টটি মুছে ফেলবেন?' : 'Delete this post?'; ?>');"
+                                                >
+                                                    <?php echo $is_bn ? 'মুছুন' : 'Delete'; ?>
+                                                </a>
+                                            </td>
+                                        </tr>
+                                    <?php endwhile; ?>
+                                </tbody>
+                            </table>
+                        </div>
+                    <?php endif; ?>
                 </div>
 
                 <div class="card-box" style="margin-bottom: 24px;">
@@ -915,10 +1151,18 @@ $is_bn = ($current_lang === 'bn');
                         <span class="profile-label"><?php echo $is_bn ? 'ঠিকানা:' : 'Address:'; ?></span>
                         <span><?php echo htmlspecialchars($farmer_display_address); ?></span>
                     </div>
+                    <?php if (!empty($user['latitude']) && !empty($user['longitude'])): ?>
+                        <div class="profile-row">
+                            <span class="profile-label"><?php echo $is_bn ? 'জিপিএস স্থানাঙ্ক:' : 'GPS Coordinates:'; ?></span>
+                            <span><?php echo htmlspecialchars($user['latitude'] . ', ' . $user['longitude']); ?></span>
+                        </div>
+                    <?php endif; ?>
                 <?php endif; ?>
 
                 <button type="button" id="openUpdateModalBtn" class="btn btn-emerald" style="margin-top: 18px;"><?php echo $is_bn ? 'প্রোফাইল ও ছবি আপডেট করুন' : 'Update Profile &amp; Photo'; ?></button>
             </div>
+
+            <?php renderAiChatboardTab('farmer', $is_bn, $default_section === 'ai-chatboard-sec'); ?>
 
         </main>
     </div>
@@ -985,6 +1229,16 @@ $is_bn = ($current_lang === 'bn');
                 <div class="form-group">
                     <label class="form-label"><?php echo $is_bn ? 'ঠিকানা (গ্রাম, উপজেলা, জেলা)' : 'Address (Village, Upazila, District)'; ?></label>
                     <input type="text" name="address" value="<?php echo htmlspecialchars($farmer_display_address); ?>" placeholder="e.g., Shyampur, Sherpur, Bogura" class="form-control" required>
+                </div>
+                <div class="form-grid-2">
+                    <div class="form-group">
+                        <label class="form-label"><?php echo $is_bn ? 'অক্ষাংশ / Latitude (ঐচ্ছিক)' : 'Latitude (Optional)'; ?></label>
+                        <input type="text" name="latitude" value="<?php echo htmlspecialchars($user['latitude'] ?? ''); ?>" placeholder="e.g., 24.6712" class="form-control">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label"><?php echo $is_bn ? 'দ্রাঘিমাংশ / Longitude (ঐচ্ছিক)' : 'Longitude (Optional)'; ?></label>
+                        <input type="text" name="longitude" value="<?php echo htmlspecialchars($user['longitude'] ?? ''); ?>" placeholder="e.g., 89.4125" class="form-control">
+                    </div>
                 </div>
                 <button type="submit" name="update_profile" class="btn btn-emerald" style="width: 100%;"><?php echo $is_bn ? 'পরিবর্তন সংরক্ষণ করুন' : 'Save Changes'; ?></button>
             </form>
