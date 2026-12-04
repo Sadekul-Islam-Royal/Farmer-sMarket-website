@@ -5,12 +5,13 @@ if (session_status() === PHP_SESSION_NONE) {
 
 function aiOpenDb(): ?mysqli
 {
-    $host = "localhost";
-    $db_user = "root";
-    $db_password = "";
-    $db_name = "farmers_market";
+   $servername = "sql209.infinityfree.com";
+$username   = "########";
+$password   = "########";
+$dbname     = "########_farmers_market";
 
-    $db = @new mysqli($host, $db_user, $db_password, $db_name);
+$conn = new mysqli($servername, $username, $password, $dbname);
+
     if (!$db || $db->connect_error) {
         return null;
     }
