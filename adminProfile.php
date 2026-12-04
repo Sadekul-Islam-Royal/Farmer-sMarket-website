@@ -97,6 +97,29 @@ function ensureAdminSchemaUpdates(mysqli $conn): void
             reviewed_at TIMESTAMP NULL DEFAULT NULL
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     ");
+
+    $conn->query("
+        CREATE TABLE IF NOT EXISTS farmer_posts (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            farmer_id INT NOT NULL,
+            farmer_name VARCHAR(150) DEFAULT NULL,
+            farmer_phone VARCHAR(50) DEFAULT NULL,
+            village VARCHAR(120) DEFAULT '',
+            upazila VARCHAR(120) DEFAULT '',
+            district VARCHAR(120) DEFAULT '',
+            crop_name VARCHAR(120) NOT NULL,
+            crop_type VARCHAR(120) DEFAULT NULL,
+            lot_quantity DECIMAL(12,2) NOT NULL DEFAULT 0,
+            unit VARCHAR(40) DEFAULT 'Maund',
+            expected_price VARCHAR(60) DEFAULT NULL,
+            is_high_value TINYINT(1) NOT NULL DEFAULT 0,
+            moisture_info VARCHAR(80) DEFAULT NULL,
+            description TEXT DEFAULT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            INDEX idx_farmer_id (farmer_id),
+            INDEX idx_district_upazila (district, upazila)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    ");
 }
 
 function pushMillNotification(mysqli $conn, string $millId, ?int $ownerId, string $eventType, string $complaintNo, string $title, string $message): void
@@ -169,9 +192,10 @@ function syncExpiredSuspensions(mysqli $conn, string $upazilaLike, string $distr
 $servername = "sql209.infinityfree.com";
 $username   = "########";
 $password   = "########";
-$dbname     = "########_farmers_market";
+$dbname     = "########farmers_market";
 
 $conn = new mysqli($servername, $username, $password, $dbname);
+
 if ($conn->connect_error) {
     die("Connection failed: " . $conn->connect_error);
 }
@@ -181,6 +205,7 @@ ensureAdminSchemaUpdates($conn);
 $admin_id   = intval($_SESSION['user_id']);
 $flash_msg  = "";
 $flash_type = "alert-success";
+$is_bn      = ($current_lang === 'bn');
 
 // 1. Fetch Admin Data & Verify Account Status
 $stmt = $conn->prepare("SELECT * FROM admins WHERE id = ?");
@@ -1127,7 +1152,7 @@ $stmt_susp = $conn->prepare("
 $stmt_susp->bind_param("ss", $upazila_like, $district_like);
 $stmt_susp->execute();
 $active_suspensions_result = $stmt_susp->get_result();
-$active_suspensions_count = $active_suspensions_result ? $active_suspensions_result->num_rows : 0;
+$local_active_suspensions_count = $active_suspensions_result ? $active_suspensions_result->num_rows : 0;
 $stmt_susp->close();
 
 $stmt_notifs = $conn->prepare("SELECT * FROM mill_notifications ORDER BY created_at DESC LIMIT 20");
@@ -1222,6 +1247,42 @@ if ($raw_chat_with !== '') {
     }
 }
 
+// Collect admin summary data, pending complaints, active suspensions, and special farmer posts
+$admin_special_posts_for_ai = [];
+$res_fp_admin = $conn->query("SELECT * FROM farmer_posts ORDER BY is_high_value DESC, lot_quantity DESC, created_at DESC LIMIT 20");
+if ($res_fp_admin && $res_fp_admin->num_rows > 0) {
+    while ($afp_row = $res_fp_admin->fetch_assoc()) {
+        $admin_special_posts_for_ai[] = $afp_row;
+    }
+}
+
+$pending_complaints_count = 0;
+$res_pc = $conn->query("SELECT COUNT(*) AS cnt FROM complaints WHERE status = 'Pending'");
+if ($res_pc && ($pc_row = $res_pc->fetch_assoc())) {
+    $pending_complaints_count = intval($pc_row['cnt'] ?? 0);
+}
+
+$total_suspended_mills_count = 0;
+$res_as = $conn->query("SELECT COUNT(*) AS cnt FROM mill_owners WHERE account_status = 'suspended'");
+if ($res_as && ($as_row = $res_as->fetch_assoc())) {
+    $total_suspended_mills_count = intval($as_row['cnt'] ?? 0);
+}
+
+
+
+require_once 'ai_assistant.php';
+
+$ai_context = [
+    'area_stats'           => [
+        'upazila'  => $admin_upazila ?? '',
+        'district' => $admin_district ?? '',
+    ],
+    'pending_complaints'   => $pending_complaints_count,
+    'active_suspensions'   => $total_suspended_mills_count,
+    'special_farmer_posts' => summarizeSpecialFarmerPosts($admin_special_posts_for_ai),
+];
+handleAiAssistantRequest('admin', $ai_context, $is_bn);
+
 $conn->close();
 
 $default_section = 'dashboard-home';
@@ -1255,7 +1316,6 @@ if (isset($_GET['section'])) {
 
 $admin_photo = trim($user['profile_photo'] ?? '');
 $admin_initial = strtoupper(substr(trim($user['name'] ?? 'A'), 0, 1));
-$is_bn = ($current_lang === 'bn');
 ?>
 
 <!DOCTYPE html>
@@ -1302,7 +1362,7 @@ $is_bn = ($current_lang === 'bn');
             </a>
             <a onclick="switchSection('mill-registry-sec', this)" id="nav-mill-registry-sec">
                 <span><?php echo $is_bn ? 'মিল রেজিস্ট্রি ও ব্যবস্থা' : 'Mill Registry & Actions'; ?></span>
-                <?php $pending_badge = (int)$active_suspensions_count + (int)$uno_pending_count + (int)$sa_pending_count; ?>
+                <?php $pending_badge = (int)$local_active_suspensions_count + (int)$uno_pending_count + (int)$sa_pending_count; ?>
                 <?php if ($pending_badge > 0): ?>
                     <span class="badge-count"><?php echo $pending_badge; ?></span>
                 <?php endif; ?>
@@ -1325,6 +1385,9 @@ $is_bn = ($current_lang === 'bn');
             <?php endif; ?>
             <a onclick="switchSection('profileView', this)" id="nav-profileView">
                 <span><?php echo $is_bn ? 'অ্যাডমিন প্রোফাইল' : 'Admin Profile'; ?></span>
+            </a>
+            <a onclick="switchSection('ai-chatboard-sec', this)" id="nav-ai-chatboard-sec">
+                <span><?php echo $is_bn ? 'AI চ্যাটবোর্ড' : 'AI Chatboard'; ?></span>
             </a>
             <a href="logout.php" class="logout-btn"><?php echo $is_bn ? 'লগআউট' : 'Logout'; ?></a>
         </aside>
@@ -1376,6 +1439,57 @@ $is_bn = ($current_lang === 'bn');
                             <div class="stat-label"><?php echo $is_bn ? 'অমীমাংসিত অভিযোগ' : 'Pending Complaints'; ?></div>
                             <div class="stat-value"><?php echo (int)$pending_complaints; ?> <?php echo $is_bn ? 'টি বাকি' : 'Unresolved'; ?></div>
                         </div>
+                    </div>
+                </div>
+
+                <!-- Special Farmer Bulk Lot / High-Value Crop Posts Overview -->
+                <div class="card-box" style="margin-bottom: 24px;">
+                    <h2 class="section-title">
+                        <span><?php echo $is_bn ? 'কৃষকদের বড় লট ও বিশেষ ফসলের পোস্ট' : 'Farmers Bulk Lot & High-Value Crop Posts'; ?> (<?php echo count($admin_special_posts_for_ai); ?>)</span>
+                    </h2>
+                    <div class="table-responsive">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th><?php echo $is_bn ? 'কৃষক ও এলাকা' : 'Farmer & Area'; ?></th>
+                                    <th><?php echo $is_bn ? 'ফসল' : 'Crop'; ?></th>
+                                    <th><?php echo $is_bn ? 'পরিমাণ' : 'Lot Quantity'; ?></th>
+                                    <th><?php echo $is_bn ? 'প্রত্যাশিত দর' : 'Expected Price'; ?></th>
+                                    <th><?php echo $is_bn ? 'বিশেষ শ্রেণি' : 'Classification'; ?></th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <?php if (!empty($admin_special_posts_for_ai)): ?>
+                                    <?php foreach ($admin_special_posts_for_ai as $sfp): ?>
+                                        <?php
+                                            $is_bulk  = floatval($sfp['lot_quantity'] ?? 0) >= 25;
+                                            $is_hv    = !empty($sfp['is_high_value']);
+                                            $sfp_area = implode(', ', array_filter([$sfp['upazila'] ?? '', $sfp['district'] ?? '']));
+                                        ?>
+                                        <tr>
+                                            <td>
+                                                <strong><?php echo htmlspecialchars($sfp['farmer_name'] ?? 'Farmer'); ?></strong>
+                                                <?php if ($sfp_area !== ''): ?><br><small><?php echo htmlspecialchars($sfp_area); ?></small><?php endif; ?>
+                                            </td>
+                                            <td><?php echo htmlspecialchars($sfp['crop_name'] ?? ''); ?></td>
+                                            <td><?php echo htmlspecialchars(($sfp['lot_quantity'] ?? '') . ' ' . ($sfp['unit'] ?? '')); ?></td>
+                                            <td><?php echo htmlspecialchars($sfp['expected_price'] ?? ''); ?> <?php echo $is_bn ? 'টাকা' : 'Taka'; ?></td>
+                                            <td>
+                                                <?php if ($is_hv): ?>
+                                                    <span class="status-badge status-resolved"><?php echo $is_bn ? 'অতি দামি / বিশেষ' : 'High-Value'; ?></span>
+                                                <?php elseif ($is_bulk): ?>
+                                                    <span class="status-badge role-tag"><?php echo $is_bn ? 'বড় লট' : 'Bulk Lot'; ?></span>
+                                                <?php else: ?>
+                                                    <span class="status-badge status-pending"><?php echo $is_bn ? 'সাধারণ' : 'Standard'; ?></span>
+                                                <?php endif; ?>
+                                            </td>
+                                        </tr>
+                                    <?php endforeach; ?>
+                                <?php else: ?>
+                                    <tr><td colspan="5" style="text-align:center;"><?php echo $is_bn ? 'কোনো কৃষক ফসল পোস্ট পাওয়া যায়নি।' : 'No farmer crop posts available.'; ?></td></tr>
+                                <?php endif; ?>
+                            </tbody>
+                        </table>
                     </div>
                 </div>
 
@@ -1777,7 +1891,7 @@ $is_bn = ($current_lang === 'bn');
                 <!-- Active Suspended Mill Accounts & Reactivation -->
                 <div class="card-box" style="margin-bottom: 24px;">
                     <h2 class="section-title">
-                        <span><?php echo $is_bn ? 'স্থগিতকৃত মিল অ্যাকাউন্টসমূহ' : 'Suspended Mill Accounts'; ?> (<?php echo (int)$active_suspensions_count; ?>)</span>
+                        <span><?php echo $is_bn ? 'স্থগিতকৃত মিল অ্যাকাউন্টসমূহ' : 'Suspended Mill Accounts'; ?> (<?php echo (int)$local_active_suspensions_count; ?>)</span>
                     </h2>
                     <div class="table-responsive">
                         <table class="data-table">
@@ -2612,6 +2726,8 @@ $is_bn = ($current_lang === 'bn');
                     </div>
                 </div>
             </div>
+
+            <?php renderAiChatboardTab('admin', $is_bn, $default_section === 'ai-chatboard-sec'); ?>
 
         </main>
     </div>
