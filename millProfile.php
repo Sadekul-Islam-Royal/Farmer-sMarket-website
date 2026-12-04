@@ -1,13 +1,14 @@
 <?php
 /**
  * Repository: farmers-market-portal
- * File: millProfile.php
- * Module: Mill Owner Dashboard & Marketplace Management
+ * File: MillProfile.php
+ * Module: Mill Owner Dashboard, Special Farmer Posts View & Marketplace Management
  * Description: Handles mill owner profile updates (including profile photo) using
- *              village, upazila, and district columns, enforces temporary account
- *              suspension restrictions, displays suspension/reactivation notifications,
- *              role-based profile links, and manages crop purchase posts, search &
- *              filtering, popups, messaging, and complaints.
+ *              village, upazila, and district columns, displays farmers' special
+ *              bulk-lot / high-value crop posts across a wider scope, enforces
+ *              temporary account suspension restrictions, displays suspension/reactivation
+ *              notifications, role-based profile links, and manages crop purchase
+ *              posts, search & filtering, popups, messaging, and complaints.
  */
 session_start();
 require_once 'lang.php';
@@ -65,6 +66,30 @@ function ensureMillOwnerSchema(mysqli $conn): void
     if ($col_chk && $col_chk->num_rows === 0) {
         $conn->query("ALTER TABLE mill_owners ADD COLUMN profile_photo VARCHAR(255) DEFAULT NULL");
     }
+
+    // Ensure farmer_posts table exists when viewed by mill owners
+    $conn->query("
+        CREATE TABLE IF NOT EXISTS farmer_posts (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            farmer_id INT NOT NULL,
+            farmer_name VARCHAR(150) NOT NULL,
+            farmer_phone VARCHAR(50) NOT NULL,
+            village VARCHAR(120) DEFAULT '',
+            upazila VARCHAR(120) DEFAULT '',
+            district VARCHAR(120) DEFAULT '',
+            crop_name VARCHAR(150) NOT NULL,
+            crop_type VARCHAR(100) NOT NULL,
+            lot_quantity DECIMAL(12,2) NOT NULL DEFAULT 0,
+            unit VARCHAR(50) NOT NULL DEFAULT 'Maund (40 Kg)',
+            expected_price VARCHAR(60) NOT NULL,
+            is_high_value TINYINT(1) NOT NULL DEFAULT 0,
+            moisture_info VARCHAR(80) DEFAULT '',
+            description TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            INDEX idx_farmer_id (farmer_id),
+            INDEX idx_district_upazila (district, upazila)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    ");
 }
 
 $servername = "sql209.infinityfree.com";
@@ -73,6 +98,7 @@ $password   = "########";
 $dbname     = "########_farmers_market";
 
 $conn = new mysqli($servername, $username, $password, $dbname);
+
 if ($conn->connect_error) {
     die("Connection failed: " . $conn->connect_error);
 }
@@ -242,7 +268,7 @@ if (isset($_GET['delete_post_id'])) {
         }
         $stmt->close();
     }
-    header("Location: millProfile.php?section=home-sec");
+    header("Location: MillProfile.php?section=home-sec");
     exit();
 }
 
@@ -265,7 +291,7 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['send_message'])) {
         $stmt->execute();
         $stmt->close();
 
-        header("Location: millProfile.php?section=messages-sec&chat_type=" . urlencode($receiver_type) . "&chat_with=" . $receiver_id);
+        header("Location: MillProfile.php?section=messages-sec&chat_type=" . urlencode($receiver_type) . "&chat_with=" . $receiver_id);
         exit();
     }
 }
@@ -309,6 +335,44 @@ $stmt_posts->execute();
 $my_posts_result = $stmt_posts->get_result();
 $stmt_posts->close();
 $total_my_posts = $my_posts_result ? $my_posts_result->num_rows : 0;
+
+// 7B. Fetch Farmers' Special / Bulk Lot Posts (Wider Scope: High-value or bulk lots prioritized first)
+$fp_search = trim($_GET['fp_search'] ?? '');
+$fp_high_value_only = (($_GET['fp_high_value'] ?? '') === '1');
+
+$fp_query = "
+    SELECT fp.*,
+           CASE
+               WHEN (? <> '' AND fp.upazila LIKE ?) THEN 1
+               WHEN (? <> '' AND fp.district LIKE ?) THEN 2
+               ELSE 3
+           END AS area_rank
+    FROM farmer_posts fp
+    WHERE 1=1
+";
+$fp_params = [$mill_upazila, "%" . $mill_upazila . "%", $mill_district, "%" . $mill_district . "%"];
+$fp_types  = "ssss";
+
+if ($fp_high_value_only) {
+    $fp_query .= " AND fp.is_high_value = 1";
+}
+if ($fp_search !== '') {
+    $fp_like = "%" . $fp_search . "%";
+    $fp_query .= " AND (fp.crop_name LIKE ? OR fp.crop_type LIKE ? OR fp.farmer_name LIKE ? OR fp.upazila LIKE ? OR fp.district LIKE ?)";
+    $fp_params[] = $fp_like;
+    $fp_params[] = $fp_like;
+    $fp_params[] = $fp_like;
+    $fp_params[] = $fp_like;
+    $fp_params[] = $fp_like;
+    $fp_types  .= "sssss";
+}
+
+$fp_query .= " ORDER BY fp.is_high_value DESC, fp.lot_quantity DESC, area_rank ASC, fp.created_at DESC";
+$stmt_fp_list = $conn->prepare($fp_query);
+$stmt_fp_list->bind_param($fp_types, ...$fp_params);
+$stmt_fp_list->execute();
+$special_farmer_posts = $stmt_fp_list->get_result();
+$stmt_fp_list->close();
 
 // 8. Fetch Official Notices with District, Upazila & Search Filter
 $notice_district = trim($_GET['notice_district'] ?? '');
@@ -517,11 +581,64 @@ $stmt_mc->execute();
 $my_complaints = $stmt_mc->get_result();
 $stmt_mc->close();
 
+// Collect only this mill owner's own posts and notices for scoped AI summaries
+$mill_own_posts_for_ai = [];
+if ($my_posts_result && $my_posts_result->num_rows > 0) {
+    $my_posts_result->data_seek(0);
+    while ($mp_row = $my_posts_result->fetch_assoc()) {
+        $mill_own_posts_for_ai[] = $mp_row;
+    }
+    $my_posts_result->data_seek(0);
+}
+
+$mill_notices_for_ai = [];
+if ($notif_res && $notif_res->num_rows > 0) {
+    $notif_res->data_seek(0);
+    while ($n_row = $notif_res->fetch_assoc()) {
+        $mill_notices_for_ai[] = $n_row;
+    }
+    $notif_res->data_seek(0);
+}
+
+$mill_special_farmer_posts_for_ai = [];
+if ($special_farmer_posts && $special_farmer_posts->num_rows > 0) {
+    $special_farmer_posts->data_seek(0);
+    while ($mfp_row = $special_farmer_posts->fetch_assoc()) {
+        $mill_special_farmer_posts_for_ai[] = $mfp_row;
+    }
+    $special_farmer_posts->data_seek(0);
+}
+
+
+// Collect farmers' special bulk/high-value posts for mill owner AI context
+$mill_special_farmer_posts_for_ai = [];
+if ($special_farmer_posts && $special_farmer_posts->num_rows > 0) {
+    $special_farmer_posts->data_seek(0);
+    while ($mfp_row = $special_farmer_posts->fetch_assoc()) {
+        $mill_special_farmer_posts_for_ai[] = $mfp_row;
+    }
+    $special_farmer_posts->data_seek(0);
+}
+
+require_once 'ai_assistant.php';
+
+$ai_context = [
+    'mill_name'            => $user['mill_name'] ?? '',
+    'is_suspended'         => $is_suspended,
+    'suspended_until'      => $suspended_until,
+    'total_my_posts'       => $total_my_posts,
+    'posts'                => $mill_own_posts_for_ai,
+    'notices_list'         => $mill_notices_for_ai,
+    'special_farmer_posts' => summarizeSpecialFarmerPosts($mill_special_farmer_posts_for_ai),
+];
+handleAiAssistantRequest('mill_owner', $ai_context, $is_bn);
 $conn->close();
 
 $default_section = 'home-sec';
 if (isset($_GET['section'])) {
     $default_section = $_GET['section'];
+} elseif ($fp_search !== '' || $fp_high_value_only) {
+    $default_section = 'farmer-lots-sec';
 } elseif ($notice_district !== '' || $notice_upazila !== '' || $notice_search !== '' || $post_search !== '' || isset($_POST['create_post'])) {
     $default_section = 'home-sec';
 } elseif ($raw_chat_with !== '' || isset($_POST['send_message'])) {
@@ -544,7 +661,7 @@ $is_bn = ($current_lang === 'bn');
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title><?php echo $is_bn ? 'মিল মালিক ড্যাশবোর্ড | কৃষক বাজার' : "Mill Owner Dashboard | Farmer's Market"; ?></title>
     <link rel="stylesheet" href="MillProfileStyle.css">
-   <link rel="stylesheet" href="lang-toggle.css">
+    <link rel="stylesheet" href="lang-toggle.css">
 </head>
 <body>
 
@@ -577,6 +694,9 @@ $is_bn = ($current_lang === 'bn');
             <a onclick="switchSection('home-sec', this)" id="nav-home-sec" class="active-link">
                 <span><?php echo $is_bn ? 'হোম ও পোস্ট' : 'Home &amp; Posts'; ?></span>
             </a>
+            <a onclick="switchSection('farmer-lots-sec', this)" id="nav-farmer-lots-sec">
+                <span><?php echo $is_bn ? 'কৃষকদের বিশেষ লট' : 'Farmer Special Lots'; ?></span>
+            </a>
             <a onclick="switchSection('messages-sec', this)" id="nav-messages-sec">
                 <span><?php echo $is_bn ? 'বার্তা' : 'Messages'; ?></span>
             </a>
@@ -589,6 +709,10 @@ $is_bn = ($current_lang === 'bn');
             <a onclick="switchSection('profile-sec', this)" id="nav-profile-sec">
                 <span><?php echo $is_bn ? 'মিল প্রোফাইল' : 'Mill Profile'; ?></span>
             </a>
+            
+<a onclick="switchSection('ai-chatboard-sec', this)" id="nav-ai-chatboard-sec">
+    <span><?php echo $is_bn ? 'AI চ্যাটবোর্ড' : 'AI Chatboard'; ?></span>
+</a>
             <a href="logout.php" class="logout-btn"><?php echo $is_bn ? 'লগআউট' : 'Logout'; ?></a>
         </aside>
 
@@ -621,7 +745,7 @@ $is_bn = ($current_lang === 'bn');
                                 : 'Creating new crop purchase posts is disabled until ' . htmlspecialchars($suspended_until !== '' ? date('d M Y', strtotime($suspended_until)) : 'the suspension is lifted') . '.'; ?>
                         </p>
                     <?php else: ?>
-                        <form action="millProfile.php?section=home-sec" method="POST">
+                        <form action="MillProfile.php?section=home-sec" method="POST">
                             <div class="form-grid-2">
                                 <div class="form-group">
                                     <label class="form-label"><?php echo $is_bn ? 'ফসলের নাম' : 'Crop Name'; ?></label>
@@ -664,12 +788,12 @@ $is_bn = ($current_lang === 'bn');
                     <h2 class="section-title">
                         <span><?php echo $is_bn ? 'আমার ফসল ক্রয় পোস্টসমূহ' : 'My Crop Purchase Posts'; ?> (<?php echo (int)$total_my_posts; ?>)</span>
 
-                        <form method="GET" action="millProfile.php" class="filter-bar">
+                        <form method="GET" action="MillProfile.php" class="filter-bar">
                             <input type="hidden" name="section" value="home-sec">
                             <input type="text" name="post_search" value="<?php echo htmlspecialchars($post_search); ?>" placeholder="<?php echo $is_bn ? 'আপনার পোস্ট খুঁজুন...' : 'Search your posts...'; ?>" class="form-control" style="width: 185px; padding: 6px 10px; font-size: 13px;">
                             <button type="submit" class="btn btn-emerald btn-sm"><?php echo $is_bn ? 'খুঁজুন' : 'Search'; ?></button>
                             <?php if ($post_search !== ''): ?>
-                                <a href="millProfile.php?section=home-sec" class="btn btn-sm" style="background:#64748b; color:#fff;"><?php echo $is_bn ? 'রিসেট' : 'Reset'; ?></a>
+                                <a href="MillProfile.php?section=home-sec" class="btn btn-sm" style="background:#64748b; color:#fff;"><?php echo $is_bn ? 'রিসেট' : 'Reset'; ?></a>
                             <?php endif; ?>
                         </form>
                     </h2>
@@ -715,7 +839,7 @@ $is_bn = ($current_lang === 'bn');
                                                 <?php echo htmlspecialchars(__t('show_more')); ?>
                                             </button>
                                             <a
-                                                href="millProfile.php?delete_post_id=<?php echo (int)$row['id']; ?>"
+                                                href="MillProfile.php?delete_post_id=<?php echo (int)$row['id']; ?>"
                                                 class="btn btn-danger"
                                                 onclick="return confirm('<?php echo $is_bn ? 'এই ক্রয় পোস্টটি মুছে ফেলবেন?' : 'Delete this purchase post?'; ?>');"
                                                 style="padding: 5px 10px; font-size: 11.5px;"
@@ -736,7 +860,7 @@ $is_bn = ($current_lang === 'bn');
                     <h2 class="section-title">
                         <span><?php echo htmlspecialchars(__t('notice_board')); ?></span>
 
-                        <form method="GET" action="millProfile.php" class="filter-bar">
+                        <form method="GET" action="MillProfile.php" class="filter-bar">
                             <input type="hidden" name="section" value="home-sec">
 
                             <input type="text" name="notice_search" value="<?php echo htmlspecialchars($notice_search); ?>" placeholder="<?php echo $is_bn ? 'নোটিশ খুঁজুন...' : 'Search notice...'; ?>" class="form-control" style="width: 155px; padding: 6px 10px; font-size: 13px;">
@@ -759,7 +883,7 @@ $is_bn = ($current_lang === 'bn');
 
                             <button type="submit" class="btn btn-emerald btn-sm"><?php echo $is_bn ? 'ফিল্টার' : 'Filter'; ?></button>
                             <?php if ($notice_district !== '' || $notice_upazila !== '' || $notice_search !== ''): ?>
-                                <a href="millProfile.php?section=home-sec" class="btn btn-sm" style="background:#64748b; color:#fff;"><?php echo $is_bn ? 'রিসেট' : 'Reset'; ?></a>
+                                <a href="MillProfile.php?section=home-sec" class="btn btn-sm" style="background:#64748b; color:#fff;"><?php echo $is_bn ? 'রিসেট' : 'Reset'; ?></a>
                             <?php endif; ?>
                         </form>
                     </h2>
@@ -825,6 +949,77 @@ $is_bn = ($current_lang === 'bn');
 
             </div>
 
+            <!-- Farmers' Special / Bulk Lot Posts (Wider Scope) -->
+            <section id="farmer-lots-sec" class="card-box tab-section">
+                <h2 class="section-title">
+                    <span><?php echo $is_bn ? 'কৃষকদের বিশেষ / বড় লট পোস্টসমূহ (বৃহত্তর পরিসর)' : "Farmers' Special &amp; Bulk Lot Posts (Wider Scope)"; ?></span>
+
+                    <form method="GET" action="MillProfile.php" class="filter-bar">
+                        <input type="hidden" name="section" value="farmer-lots-sec">
+                        <input type="text" name="fp_search" value="<?php echo htmlspecialchars($fp_search); ?>" placeholder="<?php echo $is_bn ? 'ফসল, কৃষক, এলাকা খুঁজুন...' : 'Search crop, farmer, area...'; ?>" class="form-control" style="width: 175px; padding: 6px 10px; font-size: 13px;">
+                        <label style="display:flex; align-items:center; gap:5px; font-size:12.5px; color:#0f172a;">
+                            <input type="checkbox" name="fp_high_value" value="1" <?php if ($fp_high_value_only) echo 'checked'; ?>>
+                            <span><?php echo $is_bn ? 'শুধু অতি দামি ফসল' : 'High-Value Only'; ?></span>
+                        </label>
+                        <button type="submit" class="btn btn-emerald btn-sm"><?php echo $is_bn ? 'খুঁজুন' : 'Search'; ?></button>
+                        <?php if ($fp_search !== '' || $fp_high_value_only): ?>
+                            <a href="MillProfile.php?section=farmer-lots-sec" class="btn btn-sm" style="background:#64748b; color:#fff;"><?php echo $is_bn ? 'রিসেট' : 'Reset'; ?></a>
+                        <?php endif; ?>
+                    </form>
+                </h2>
+
+                <?php if ($special_farmer_posts && $special_farmer_posts->num_rows > 0): ?>
+                    <div class="posts-grid">
+                        <?php while ($fp = $special_farmer_posts->fetch_assoc()): ?>
+                            <?php
+                                $fp_date = !empty($fp['created_at']) ? date('d M Y', strtotime($fp['created_at'])) : '';
+                                $fp_loc  = formatLocationColumns($fp);
+                                $fp_farmer_id = intval($fp['farmer_id'] ?? 0);
+                            ?>
+                            <div class="post-card compact-post">
+                                <div class="post-basic-info">
+                                    <h4><?php echo htmlspecialchars($fp['crop_name'] ?? ''); ?></h4>
+                                    <p><strong><?php echo $is_bn ? 'ধরন:' : 'Type:'; ?></strong> <?php echo htmlspecialchars($fp['crop_type'] ?? ''); ?></p>
+                                    <p><strong><?php echo $is_bn ? 'লটের পরিমাণ:' : 'Lot Size:'; ?></strong> <?php echo htmlspecialchars($fp['lot_quantity'] ?? '0'); ?> <?php echo htmlspecialchars($fp['unit'] ?? ''); ?></p>
+                                    <p><strong><?php echo $is_bn ? 'প্রত্যাশিত দর:' : 'Expected Price:'; ?></strong> <?php echo htmlspecialchars($fp['expected_price'] ?? ''); ?> <?php echo $is_bn ? 'টাকা /' : 'Taka /'; ?> <?php echo htmlspecialchars($fp['unit'] ?? ''); ?></p>
+                                    <?php if (!empty($fp['is_high_value'])): ?>
+                                        <p><span class="status-badge status-resolved"><?php echo $is_bn ? 'অতি দামি / বিশেষ ফসল' : 'High-Value Crop'; ?></span></p>
+                                    <?php endif; ?>
+                                    <hr style="border:0; border-top:1px solid #e2e8f0; margin:8px 0;">
+                                    <p><strong><?php echo $is_bn ? 'কৃষক:' : 'Farmer:'; ?></strong> <?php echo htmlspecialchars($fp['farmer_name'] ?? ''); ?></p>
+                                    <p><strong><?php echo $is_bn ? 'ফোন:' : 'Phone:'; ?></strong> <?php echo htmlspecialchars($fp['farmer_phone'] ?? ''); ?></p>
+                                    <p><strong><?php echo $is_bn ? 'এলাকা:' : 'Location:'; ?></strong> <?php echo htmlspecialchars($fp_loc); ?></p>
+                                </div>
+                                <?php if (!empty($fp['moisture_info']) || !empty($fp['description'])): ?>
+                                    <p style="font-size:12.5px; color:#475569; margin-top:8px;">
+                                        <?php if (!empty($fp['moisture_info'])): ?>
+                                            <strong><?php echo $is_bn ? 'আর্দ্রতা/মান:' : 'Moisture/Grade:'; ?></strong> <?php echo htmlspecialchars($fp['moisture_info']); ?><br>
+                                        <?php endif; ?>
+                                        <?php echo nl2br(htmlspecialchars($fp['description'] ?? '')); ?>
+                                    </p>
+                                <?php endif; ?>
+                                <div class="post-footer-area" style="margin-top: 10px;">
+                                    <div class="post-meta" style="margin-bottom: 8px;">
+                                        <span><?php echo $is_bn ? 'পোস্ট:' : 'Posted:'; ?> <?php echo htmlspecialchars($fp_date); ?></span>
+                                    </div>
+                                    <?php if ($fp_farmer_id > 0 && !$is_suspended): ?>
+                                        <a
+                                            href="MillProfile.php?section=messages-sec&chat_type=farmer&chat_with=<?php echo $fp_farmer_id; ?>"
+                                            class="btn btn-blue btn-sm"
+                                            style="display:block; text-align:center;"
+                                        >
+                                            <?php echo $is_bn ? 'কৃষককে বার্তা পাঠান' : 'Message Farmer'; ?>
+                                        </a>
+                                    <?php endif; ?>
+                                </div>
+                            </div>
+                        <?php endwhile; ?>
+                    </div>
+                <?php else: ?>
+                    <p style="font-size: 14px; color: #64748b;"><?php echo $is_bn ? 'কোনো বিশেষ বা বড় লট কৃষক পোস্ট পাওয়া যায়নি।' : 'No special or bulk lot farmer posts available.'; ?></p>
+                <?php endif; ?>
+            </section>
+
             <section id="messages-sec" class="card-box tab-section">
                 <h2 class="section-title">
                     <span><?php echo $is_bn ? 'সাম্প্রতিক কথোপকথন' : 'Recent Conversations'; ?></span>
@@ -845,7 +1040,7 @@ $is_bn = ($current_lang === 'bn');
                                     $is_active = ($active_chat_type === $item_role && $active_chat_id === $item_id);
                                 ?>
                                 <a
-                                    href="millProfile.php?section=messages-sec&chat_type=<?php echo urlencode($item_role); ?>&chat_with=<?php echo $item_id; ?>"
+                                    href="MillProfile.php?section=messages-sec&chat_type=<?php echo urlencode($item_role); ?>&chat_with=<?php echo $item_id; ?>"
                                     class="chat-user-item chat-contact-item <?php echo $is_active ? 'active' : ''; ?>"
                                     data-role="<?php echo htmlspecialchars($item_role); ?>"
                                     style="display:block; text-decoration:none; color:inherit;"
@@ -902,7 +1097,7 @@ $is_bn = ($current_lang === 'bn');
                                     <?php echo $is_bn ? 'আপনার অ্যাকাউন্ট স্থগিত থাকায় কৃষকদের সাথে মেসেজ পাঠানো সাময়িক বন্ধ। তবে আপনি অ্যাডমিনদের সাথে যোগাযোগ করতে পারবেন।' : 'Messaging with farmers is temporarily disabled while your account is suspended. You can still message admins.'; ?>
                                 </div>
                             <?php else: ?>
-                                <form action="millProfile.php?section=messages-sec&chat_type=<?php echo urlencode($active_chat_type); ?>&chat_with=<?php echo (int)$active_chat_id; ?>" method="POST" class="chat-input-form">
+                                <form action="MillProfile.php?section=messages-sec&chat_type=<?php echo urlencode($active_chat_type); ?>&chat_with=<?php echo (int)$active_chat_id; ?>" method="POST" class="chat-input-form">
                                     <input type="hidden" name="receiver_id" value="<?php echo (int)$active_chat_id; ?>">
                                     <input type="hidden" name="receiver_type" value="<?php echo htmlspecialchars($active_chat_type); ?>">
                                     <input type="text" name="message" placeholder="<?php echo $is_bn ? 'বার্তা লিখুন...' : 'Type a message...'; ?>" class="form-control" autocomplete="off" required style="flex:1;">
@@ -1009,7 +1204,7 @@ $is_bn = ($current_lang === 'bn');
                     <span><?php echo $is_bn ? 'অভিযোগ জমা ও অবস্থা যাচাই' : 'Submit &amp; Track Complaints'; ?></span>
                 </h2>
 
-                <form action="millProfile.php?section=complaint-sec" method="POST" style="margin-bottom: 24px;">
+                <form action="MillProfile.php?section=complaint-sec" method="POST" style="margin-bottom: 24px;">
                     <div class="form-grid-2">
                         <div class="form-group">
                             <label class="form-label"><?php echo $is_bn ? 'যে কর্মকর্তার কাছে অভিযোগ পাঠাবেন' : 'Send Complaint To Officer'; ?></label>
@@ -1162,6 +1357,8 @@ $is_bn = ($current_lang === 'bn');
                 <button type="button" id="openUpdateModalBtn" class="btn btn-emerald" style="margin-top: 18px;"><?php echo $is_bn ? 'প্রোফাইল ও ছবি আপডেট করুন' : 'Update Profile &amp; Photo'; ?></button>
             </div>
 
+            <?php renderAiChatboardTab('mill_owner', $is_bn, $default_section === 'ai-chatboard-sec'); ?>
+
         </main>
     </div>
 
@@ -1203,7 +1400,7 @@ $is_bn = ($current_lang === 'bn');
                 <h3><?php echo $is_bn ? 'মিল মালিক প্রোফাইল আপডেট' : 'Update Mill Owner Profile'; ?></h3>
                 <span id="closeUpdateModalBtn" class="close-modal">&times;</span>
             </div>
-            <form action="millProfile.php?section=profile-sec" method="POST" enctype="multipart/form-data">
+            <form action="MillProfile.php?section=profile-sec" method="POST" enctype="multipart/form-data">
                 <div class="form-group">
                     <label class="form-label"><?php echo $is_bn ? 'প্রোফাইল ছবি (JPG, PNG, WEBP)' : 'Profile Picture (JPG, PNG, WEBP)'; ?></label>
                     <input type="file" name="profile_photo" class="form-control" accept=".jpg, .jpeg, .png, .webp">
